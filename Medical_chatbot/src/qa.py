@@ -1,25 +1,48 @@
+# qa.py
 from typing import List
 import os
 from dotenv import load_dotenv
-
 from langchain_core.documents import Document
-from crewai import Agent, Task, Crew, Process, LLM
+from crewai import Agent, Task, Crew, Process  # removed LLM
 
 from src.retriever import retrieve
 from src.search import search_web
 from src.rag_answer import answer_with_context, validate_answer
+
 import streamlit as st
+from groq import Groq
+
 # ---- Load env ---- #
 load_dotenv()
 grok_key = st.secrets["GROQ_API_KEY"]
-# ---- Configure Groq LLM for CrewAI ---- #
-llm = LLM(
-    model="groq/llama-3.1-8b-instant",   # ✅ IMPORTANT
-    api_key=grok_key
-)
+
+# ---- Configure CrewAI-compatible Groq LLM ---- #
+client = Groq(api_key=grok_key)
+
+class CrewAIGroqLLM:
+    def __init__(self, model="openai/gpt-oss-120b"):
+        self.model = model
+
+    def bind(self, **kwargs):
+        return self
+
+    def __call__(self, prompt, stop=None):
+        # Ensure prompt is a string
+        if isinstance(prompt, list):
+            prompt = "\n".join(str(p) for p in prompt)
+        elif not isinstance(prompt, str):
+            prompt = str(prompt)
+
+        chat = client.chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}]
+        )
+        return chat.choices[0].message.content
+
+# Use this wrapper for all agents
+llm = CrewAIGroqLLM(model="openai/gpt-oss-120b")
 
 # ---- AGENTS ---- #
-
 router_agent = Agent(
     role="Router Agent",
     goal="Decide whether to use local documents, web search, or both",
@@ -60,14 +83,12 @@ validator_agent = Agent(
     verbose=False
 )
 
-
 # ---- RERANKER ---- #
 try:
     from FlagEmbedding import FlagReranker
     RERANKER = FlagReranker("BAAI/bge-reranker-base", use_fp16=True)
 except:
     RERANKER = None
-
 
 def rerank(query: str, docs: List[Document], top_n=5):
     if not docs or not RERANKER:
@@ -79,11 +100,8 @@ def rerank(query: str, docs: List[Document], top_n=5):
     ranked = sorted(zip(docs, scores), key=lambda x: x[1], reverse=True)
     return [d for d, _ in ranked[:top_n]]
 
-
 # ---- MAIN PIPELINE ---- #
-
 def run_query(query: str):
-
     # ---- ROUTER TASK ---- #
     routing_task = Task(
         description=f"""
@@ -109,8 +127,7 @@ def run_query(query: str):
         process=Process.sequential
     ).kickoff()
 
-    route = routing_result.raw.strip().lower()
-
+    route = routing_result.strip().lower()
     if route not in ["local", "web", "hybrid"]:
         route = "hybrid"
 
@@ -123,7 +140,6 @@ def run_query(query: str):
 
     if route in ["web", "hybrid"]:
         web_results = search_web(query)
-
         web_docs = [
             Document(
                 page_content=w["text"],

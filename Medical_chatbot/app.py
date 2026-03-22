@@ -42,7 +42,7 @@ def handle_query():
 
 
 # ---- UI ---- #
-st.title("Agentic Research Assistant")
+st.title("Medical Chatbot")
 
 col1, col2 = st.columns([3, 1])
 with col2:
